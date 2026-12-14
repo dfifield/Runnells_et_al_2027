@@ -1,0 +1,208 @@
+---
+title: "GLS comparison - Read position data"
+author: "Dave Fifield"
+date: "`r Sys.Date()`"
+output: 
+  html_document: 
+    toc: true
+    number_sections: true
+    fig_width: 10
+    fig_height: 8
+    fig_caption: true
+editor_options: 
+  chunk_output_type: console
+knit: (function(input, encoding) {
+  rmarkdown::render(input,
+                    output_dir = "../Results")})
+---
+
+# Setup
+
+```{r setup}
+source(here::here("R/analysis_settings.R"), echo = TRUE)
+```
+
+# Read position data and assign dates and/or twilights
+
+Read locations from all islands and methods into a single object.
+
+## Issues with position dates and times
+
+In theory, most methods produce two positions per day and matching these
+daily positions in the correct relative order between methods will be
+important for calculating distance metrics. However, there is quite a
+bit of variability in the actual number of positions per day and the
+exact date/times associated with each position across different methods:
+
+-   **GeoLight**: the position time is mostly (always??) the same as
+    that of the first of the two twilights from which the position was
+    derived (typically around 08:00 or 23:00 in August at the start of
+    the datasets). However, depending on how the twilght times fall when
+    near midnight,\
+    simply using the date portion of the the position's "date_time"
+    field can result in 1 to 3 positions per day.
+-   **SGAT** appears to be the same.
+-   This is also generally the same for **FlightR** but occasionally the
+    position's time deviates from the first twilight by 1 minute (or
+    more?) at least in the few positions I looked at.
+-   **ProbGLS** times are roughly (or perhaps exactly – I didn’t check)
+    halfway between the two twilights pertaining to each position (e.g.
+    they're approx 03:00 or 15:00 in August). This seems like a more
+    sensible scheme since the position represents an average location
+    during the period between twilights.
+-   **Seatrack** times are similar to, but not exactly the same, as
+    ProbGLS times.
+-   **TwilightFree** doesn't use twilights but gives one position per
+    day, whose time is roughly at noon, except there's a couple that
+    come out at exactly (or slightly after) midnight during the spring
+    equinox - just to be difficult. These positions actually belong to
+    the previous day, but the simple approach of using
+    floor_date(date_time) to extract their date results in two positions
+    that day and a gap the previous day with no positions, which gives yet
+    another corner case to catch and fix.
+
+This variability makes matching positions across methods difficult using
+their date_time fields.
+
+## Approach
+
+A solution is to augment each position with the corresponding unique
+twilight pair that it was based on (except for TwilightFree which has
+it's own niggles - see below) which will allow unique matches of
+positions across methods:
+
+-   For methods based on twilights, as each dataset is read by
+    read.dataset(), augment each position with the original twilight
+    that created it using join_twl(). To select the correct twilight for
+    each position:
+    -   For **GeoLight** and **SGAT**, and **FlightR**, find the value
+        of tFirst that is closest to the positions time, within a
+        reasonable delta (say 12 hours, although one hour would probably
+        do). The point is, if a few twilights are missing, we don't want
+        to match a position to a twilight that is too far (ie a day or
+        several days) away.
+    -   For **ProbGLS** and **Seatrack**, find the twilight entry whose
+        tfirst and tsecond times bookend the position time.
+-   For **TwilightFree**:
+    -   Matching across methods will be based on the date, so create a
+        "day" column remembering to account for the couple of corner
+        cases mentioned above.
+
+## Datasets
+
+We use a "datasets" dataframe (defined in analysis_settings.R) to help
+deal with variable file formatting and naming conventions across
+methods.
+
+```{r show_datasets}
+# show datasets being read
+knitr::kable(datasets)
+```
+
+## Get metadata
+
+```{r get_meta_data}
+# Metadata
+# Contains solar angle, and departure/arrival dates
+met.jms <- readRDS(here(jamesDataDir, "ATPUmetadataJames_New.rds")) 
+met.gul <- readRDS(here(gullDataDir, "ATPUmetadataGull_New.rds"))
+met <- rbind(met.jms, met.gul) %>% 
+  mutate(individ_id = str_replace(individ_id, fixed("CANADA_"), ""),)
+
+```
+
+
+# Get good end dates
+
+There was a difference in the way James vs Gull "arrival" dates seemed to be done. 
+James birds cutoff occurs typically before any shading is seen during the day near the
+end of deployment (there is very little daytime shading in the middle of deployment).
+Gull birds tend to have shading during much of the deployment (with some shading-free periods in the middle of deployment), so the arrival date appears to be around the first
+date when the bird is in the burrow for a considerable time at dawn and dusk. This date
+tends to be a few days too late to get sensible twilights so I went through all birds
+and set the last good date to be either the last day with good twilights or the 
+given "arrival" date, whichever was earlier.
+
+
+The results are stored in analysis_settings.R in object named "good_end_dates". 
+Eval is set to false here since it is meant to be run by hand and not knitted.
+
+```{r get_good_dates, eval=FALSE}
+offset <- 0 # adjusts the y-axis to put night (dark shades) in the middle
+
+# Gull
+# ind <- "105519278" # in burrow at dawn and dusk on last day, first dusk in burrow June 2, Maybe as early as 31, arrival is june 3
+#ind <- "105519279" # in burrow at dawn and dusk on last day, arrival date too late, first dawn and dusk in burrow is 29 may, arrival is may 31
+# ind <- "101512897" # in burrow at dawn and dusk on last day, arrival date too late, sept issue in FlightR not sure why??? first dusk in burrow is may 29, first dawn May 30, may be shading issue on May 27, arrival is may 31
+# ind <- "105519286" # in burrow at dawn and dusk on last day, arrival date too late, last good twilight day is 29 May, first night in burrow is 20 May, arrival is 23rd may
+# ind <- "105519282" # in burrow at dawn and dusk on last day, arrival should be 23 may at latest, arrival is 25 may
+# ind <- "105519287" # dusk in burrow 21 May, arrival is 26th, problems are on 27/28 may???? Why?
+# ind <- "112508097" # dusk in burrow 28, problem may 28, arrival 29th
+# ind <- "101512898" # fine
+
+
+# Gull
+lt <- readRDS(here(gullDataDir, "ATPULightGull.rds")) %>%
+  mutate(individ_id = str_replace(individ_id, fixed("CANADA_"),"")) %>% 
+  rename(Date = date_time,
+         Light = raw_light)
+
+threshold <- 1
+walk(sort(unique(lt$individ_id)), do_pre, lt = lt, threshold = threshold, lmax = 64)
+
+# James
+threshold <- 11
+lt <- readRDS(here(jamesDataDir, "ATPULightJames.rds")) %>%
+  mutate(individ_id = str_replace(individ_id, fixed("CANADA_"),"")) %>% 
+  rename(Date = date_time,
+         Light = raw_light)
+walk(sort(unique(lt$individ_id)), do_pre, lt = lt, threshold = threshold)
+
+```
+
+## Read datasets
+
+```{r read_data}
+# Get twilights for use in augmenting postions.
+load(twlFile)
+twl <- twl %>% 
+  mutate(individ_id = str_replace(individ_id, "CANADA_", ""))
+
+# Get positions
+posns <- datasets %>% 
+  split(1:nrow(.)) %>% 
+  map_dfr(read.dataset, twl = twl, met = met) %>% 
+  mutate(across(c(method, colony, individ_id), as.factor),
+         id = 1:nrow(.))
+
+saveRDS(posns, file = posFileLoc)
+
+# Save a shapefile for GIS
+st_as_sf(posns,
+         coords = c("long", "lat"),
+         crs = 4326,
+         remove = FALSE) %>%
+  st_write(
+    dsn = shapeDir,
+    layer = "positions",
+    driver = "ESRI Shapefile",
+    delete_layer = TRUE
+  )
+
+summary(posns)
+```
+
+# Visualization
+
+```{r date-plots, results='asis'}
+p <- ggplot(data = filter(posns, iteration == 1),
+            aes(x = day, y = method, color = equinox))
+p <- p + geom_point()
+p <- p + facet_wrap(vars(individ_id))
+p
+```
+
+# SessionInfo
+```{r sessioninfo}
+sessioninfo::session_info()
+```

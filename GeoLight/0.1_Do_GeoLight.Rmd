@@ -1,0 +1,134 @@
+---
+title: "GLS comparison - GeoLight"
+author: "Dave Fifield"
+date: "`r Sys.Date()`"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+knit: (function(input, encoding) {
+  rmarkdown::render(input,
+                    output_dir = "../Results")})
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r analysis_settings}
+source(here::here("R/analysis_settings.r"), echo = T)
+```
+
+# Load data and combine
+
+Combine James and Gull Is light, twilight, and meta- data into single dataframes for processing. 
+Load light data just to plot - not used in this analysis
+
+Add a label to metadata that is more friendly for printing (gives the colony
+and band number)
+```{r load_data}
+# Raw light data
+lgt.jms <- readRDS(here(jamesDataDir, "ATPULightJames.rds")) %>% 
+  select(-log_light)
+lgt.gul <- readRDS(here(gullDataDir, "ATPULightGull.rds"))
+lgt <- rbind(lgt.jms, lgt.gul)
+
+# Metadata
+# Contains solar angle, and departure/arrival dates
+met.jms <- readRDS(here(jamesDataDir, "ATPUmetadataJames_New.rds")) 
+met.gul <- readRDS(here(gullDataDir, "ATPUmetadataGull_New.rds"))
+met <- rbind(met.jms, met.gul) %>% 
+  mutate(label = str_replace(individ_id, "CANADA", colony))
+
+# Twilights
+twl.jms <- readRDS(here(jamesDataDir, "ATPUTwlJames_New.rds"))
+twl.gul <- readRDS(here(gullDataDir, "ATPUTwlGull_New.rds"))
+twl <- rbind(twl.jms, twl.gul)
+save(twl, file = twlFile)
+
+rm(lgt.jms, lgt.gul, met.jms, met.gul, twl.jms, twl.gul)
+gc()
+```
+
+# Exploratory Data Analysis
+Plot a few interesting metrics.
+
+```{r eda, fig.width = 12}
+# Plot light data
+# p <- ggplot(data = lgt, aes(x = date_time, y = raw_light)) +
+#   geom_line() +
+#   facet_wrap(vars(individ_id), scales = "free_y") + 
+#   ggtitle("Ligth data")
+# p
+
+message("Light data date ranges")
+lgt %>%
+  split(lgt$individ_id) %>%
+  walk(function(x) {
+    print(sprintf("%s %s", 
+                  unique(x$individ_id), 
+                  paste(range(x$date_time), collapse = ", ")))
+  })
+
+message("Date range of twilights")
+twl %>% 
+  group_by(individ_id) %>% 
+  summarise(mintfirst = min(tfirst), maxtsecond = max(tsecond)) %>% 
+  as.data.frame
+```
+
+# Position Estimation
+
+Light and twilight data may contain rows for multiple years per bird. But, we only
+currently want to process the first round trip indicated by arrival/departure 
+for each bird in metadata. So call get.pos() for each of these to get the positions for one bird.
+map_df() will rbind results for all birds into a single dataframe. Subsequently add 
+delineation of whether each point is on land or sea for choosing what to map.
+```{r get_positions}
+pos <- met %>%
+  split(1:nrow(.)) %>%
+  map_df(get.pos, dat = twl)
+
+# add land/sea delineation - sea = 1, land = 0
+pos <- rast(here(rawDataDir, "lsmask.oisst.nc")) %>% 
+  rotate %>% 
+  terra::extract(pos, bind = T) %>% 
+  st_as_sf
+```
+
+
+# Produce leaflet maps with and without land
+
+Title indicates number of equinox days removed on summer and winter sides.
+```{r leaflet.map}
+m <- create.leaflet.map(pos)
+m.noland <- create.leaflet.map(pos, inc.land = F)
+
+list(h3(
+  sprintf(
+    "Including land positions(%d summer side & %d winter side are equinox)",
+    equi.remove.summer.side,
+    equi.remove.winter.side
+  )
+), m) %>% tagList()
+
+list(h3(
+  sprintf(
+    "NOT Including land positions(%d summer side & %d winter side are equinox)",
+    equi.remove.summer.side,
+    equi.remove.winter.side
+  )
+), m.noland) %>% tagList()
+
+save(m, m.noland, file = here(genDataDir, "GeoLight_leaflet_maps.rda"))
+```
+
+
+# Save positions in output format
+
+```{r export}
+pos %>% 
+  split(pos$colony) %>% 
+  walk(save_colony_output)
+```
+

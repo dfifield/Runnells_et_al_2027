@@ -1,0 +1,781 @@
+---
+title: "GLS comparison - Distance Metrics, Kernel Overlap and EMD"
+author: "Dave Fifield"
+date: "`r Sys.Date()`"
+output: 
+  html_document: 
+    toc: true
+    number_sections: true
+    fig_width: 14
+    fig_height: 12
+    fig_caption: true
+editor_options: 
+  chunk_output_type: console
+knit: (function(input, encoding) {
+  rmarkdown::render(input,
+                    output_dir = "../Results")})
+---
+
+# Setup
+
+```{r setup}
+source(here::here("R/analysis_settings.R"), echo = TRUE)
+```
+
+# Load data
+
+```{r load_data}
+posns <- readRDS(posFileLoc)
+```
+
+# Compare methods
+
+Do once for positions excluding equinox and once for equinox positions
+only.
+
+Optionally skip this chunk and use saved results since regenerating takes a while.
+
+```{r method_comparison, eval = redo.method.metrics}
+# Remove positions with no matching twilight since this is needed 
+posns.method <- posns %>% 
+  filter(method == "TwilightFree" | !is.na(tfirst))
+
+# Do method comparison for equinox/no equinox
+system.time(by.method <- c(FALSE, TRUE) %>%
+  map_dfr(function(incl.equinox) {
+    message("Comparing methods with incl.equinox == ", incl.equinox)
+    combn(
+      unique(datasets$Method),
+      2,
+      simplify = FALSE,
+      FUN = do.comparison,
+      type = "by.method",
+      pos = posns.method,
+      equi = incl.equinox,
+      verbose = FALSE,
+    ) %>% bind_rows()
+  })
+)
+saveRDS(by.method, file = methMetricsFile)
+# by.method <- readRDS(methMetricsFile)
+```
+
+# Compare iterations
+
+Now compare positions for multiple iterations of the same method.
+
+Filter posns to only include those individuals that have multiple
+iterations. Then get distances between all combinations of iterations
+for each bird.
+
+Note:
+
+-   ProbGLS - only has iterations for 3 birds on James
+
+-   ProbGLS_NoSST -  has iterations for 3 birds on Gull and 3 on James
+
+-   FlightR and SGAT - have iterations for 6 birds (3 on Gull, 3 on
+    James). Iterations do not always have the same number of positions
+    (at least for ProbGLS_NoSST, ProbGLSs, and SGAT (upto 140
+    difference)). Only FlightR has same number of positions per
+    iteration.
+
+Optionally skip this chunk and use saved results since regenerating takes a while.
+
+```{r iteration_comparison, eval = redo.iter.metrics}
+# Get birds that have iterations for FlightR and SGAT
+FlightR_SGAT_birds <- filter(posns, method %in% c("FlightR", "SGAT"), 
+                             iteration == 2) %>% 
+  pull(individ_id) %>% 
+  droplevels %>% 
+  unique
+
+# Get birds that have iterations for ProbGLS
+ProbGLS_birds <- filter(posns, colony == "James" &
+                          method == "ProbGLS" & iteration == 2) %>%
+  pull(individ_id) %>%
+  droplevels %>%
+  unique
+
+# Get birds that have iterations for ProbGLS_NoSST
+ProbGLS_NoSST_birds <- filter(posns, method == "ProbGLS_NoSST" &
+                                iteration == 2) %>%
+  pull(individ_id) %>%
+  droplevels %>%
+  unique
+
+# Get positions with iterations
+posns.iter <- filter(
+  posns,
+  (method %in% c("FlightR", "SGAT") & individ_id %in% FlightR_SGAT_birds) |
+    (method == "ProbGLS" & individ_id %in% ProbGLS_birds) |
+    (method == "ProbGLS_NoSST" & individ_id %in% ProbGLS_NoSST_birds),
+  !is.na(tfirst)
+) %>%
+  droplevels
+
+with(posns.iter, table(method, iteration, colony))
+summary(posns.iter)
+
+
+# Do iteration comparison for equinox/no equinox
+system.time(by.iter <- c(FALSE, TRUE) %>%
+  map_dfr(function(incl.equinox) {
+    message("Comparing iterations with incl.equinox == ", incl.equinox)
+    iter.methods %>%
+      map_dfr(do.iter.method,
+              pos = posns.iter,
+              equi = incl.equinox,
+              verbose = FALSE) %>%
+      bind_rows() %>%
+      # Make compatible with results from method comparison
+      mutate(component1 = as.character(component1),
+             component2 = as.character(component2))
+  })
+)
+saveRDS(by.iter, file = iterMetricsFile)
+# by.iter <- readRDS(iterMetricsFile)
+```
+
+# Combine results
+
+Optionally retrieve previously method, iteration, or all saved results, combining
+and saving if necessary.
+
+```{r combined_results}
+
+# Any metrics recomputed? If not, just retrieve previously stored results
+if (!redo.method.metrics && !redo.method.metrics) {
+  res <- readRDS(allMetricsFile)
+} else {
+  # Some metrics were recomputed. Combine and save as needed.
+  #
+  # Use stored method metrics?
+  if (!redo.method.metrics)
+    by.method <- readRDS(methMetricsFile)
+  
+  # Use stored iteration metrics?  
+  if (!redo.iter.metrics)
+    by.iter <- readRDS(iterMetricsFile)
+
+  res <- bind_rows(by.method, by.iter)  
+  saveRDS(res, file = allMetricsFile)
+}
+```
+
+# Compare emd and emd.filt
+
+Maybe do some sort of statistical test?
+```{r compare_emds}
+
+```
+
+# Plot results
+
+  * These are just example plots - other options are possible.
+  * Note the differing y-axis scales between plots.
+  
+## Distance plots
+
+### OWD Method comparison
+
+```{r plot_distances_method}
+####### No Equinoxes ########
+equi <- FALSE
+
+
+# Using means
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "mean.OWD",
+    "Latitudinal distance" = "mean.lat.dist"
+  ),
+  type = "by.method",
+  equi = equi,
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Mean Distances"
+)
+
+# No Equinoxes
+# Great circle distance means only
+comparison.plot(
+  res,
+  metrics = c(
+    "mean.OWD"
+  ),
+  type = "by.method",
+  equi = equi,
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = NULL,
+  title = "Mean Great Circle Distances"
+)
+
+# No Equinoxes
+# Using medians
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "med.OWD",
+    "Latitudinal distance" = "med.lat.dist"
+  ),
+  type = "by.method",
+  equi = equi,
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Median Distances"
+)
+
+# No equinox
+# standard deviations
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "sd.OWD",
+    "Latitudinal distance" = "sd.lat.dist"
+  ),
+  type = "by.method",
+  equi = equi,
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Standard Deviation of Distances"
+)
+
+# No equinox
+# compare colonies
+# using median great circle distance
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "med.OWD"
+  ),
+  type = "by.method",
+  equi = equi,
+  color = rlang::data_sym("colony"),
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Median Distances"
+)
+
+
+##### Equinoxes #######
+equi <- TRUE
+
+# Using means
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "mean.OWD",
+    "Latitudinal distance" = "mean.lat.dist"
+  ),
+  type = "by.method",
+  equi = equi,
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Mean Distances"
+)
+
+# Equinoxes
+# Great circle distance means only
+comparison.plot(
+  res,
+  metrics = c(
+    "mean.OWD"
+  ),
+  type = "by.method",
+  equi = equi,
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = NULL,
+  title = "Mean Great Circle Distances"
+)
+
+# Equinoxes
+# Using medians
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "med.OWD",
+    "Latitudinal distance" = "med.lat.dist"
+  ),
+  type = "by.method",
+  equi = equi,
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Median Distances"
+)
+
+
+# Standard deviations
+# Equinox
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "sd.OWD",
+    "Latitudinal distance" = "sd.lat.dist"
+  ),
+  type = "by.method",
+  equi = equi,
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Standard Deviation of Distances"
+)
+
+# equinox
+# compare colonies
+# using median great circle distance
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "med.OWD"
+  ),
+  type = "by.method",
+  equi = equi,
+  color = rlang::data_sym("colony"),
+  xlab = "Method Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Median Distances"
+)
+
+
+```
+
+So, OWD and OWD.lat plots are almost identical indicating that most of
+the difference between methods is latitudinal. Perhaps a better way to
+show this would be to plot the **longitudinal** distances which
+presumably are close to 0.
+
+### OWD Iteration comparison
+
+```{r plot_distances_iteration}
+# No Equinox
+equi <- FALSE
+
+# Mean distances
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "mean.OWD",
+    "Latitudinal distance" = "mean.lat.dist"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Mean Distances"
+)
+
+# No Equinoxes
+# Great circle distance means only
+comparison.plot(
+  res,
+  metrics = c(
+    "mean.OWD"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = NULL,
+  title = "Mean Great Circle Distances"
+)
+
+# No Equinoxes
+# Using medians
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "med.OWD",
+    "Latitudinal distance" = "med.lat.dist"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Median Distances"
+)
+
+
+# standard deviations
+# No equinox
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "sd.OWD",
+    "Latitudinal distance" = "sd.lat.dist"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Standard Deviation of Distances"
+)
+
+# no equinox
+# compare colonies
+# using median great circle distance
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "med.OWD"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  color = rlang::data_sym("colony"),
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Median Distances"
+)
+
+
+##### Equinoxes #######
+equi <- TRUE
+
+# Using means
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "mean.OWD",
+    "Latitudinal distance" = "mean.lat.dist"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Mean Distances"
+)
+
+# Equinoxes
+# Great circle distance means only
+comparison.plot(
+  res,
+  metrics = c(
+    "mean.OWD"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = NULL,
+  title = "Mean Great Circle Distances"
+)
+
+# Equinoxes
+# Using medians
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "med.OWD",
+    "Latitudinal distance" = "med.lat.dist"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Median Distances"
+)
+
+# Standard deviations
+# Equinox
+# Compare Great circle vs latitudinal
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "sd.OWD",
+    "Latitudinal distance" = "sd.lat.dist"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Standard Deviation of Distances"
+)
+
+# no equinox
+# compare colonies
+# using median great circle distance
+comparison.plot(
+  res,
+  metrics = c(
+    "Great circle distance" = "med.OWD"
+  ),
+  type = "by.iteration",
+  equi = equi,
+  color = rlang::data_sym("colony"),
+  xlab = "Iteration Comparison",
+  ylab = "Distance (km)",
+  legend.lab = "Distance type",
+  title = "Median Distances"
+)
+
+```
+
+## Kernel overlap plots
+
+### Kernel Method comparison
+
+```{r plot_kern_method}
+# No Equinoxes
+comparison.plot(
+  res,
+  metrics = c("BA"),
+  type = "by.method",
+  equi = FALSE,
+  xlab = "Method Comparison",
+  ylab = "BA",
+  legend.lab = "",
+  title = "Overlap index"
+)
+
+# Equinoxes
+comparison.plot(
+  res,
+  metrics = c("BA"),
+  type = "by.method",
+  equi = TRUE,
+  xlab = "Method Comparison",
+  ylab = "BA",
+  legend.lab = "",
+  title = "Overlap index"
+)
+
+#### By colony ####
+# No Equinoxes
+comparison.plot(
+  res,
+  metrics = c("BA"),
+  type = "by.method",
+  color = rlang::data_sym("colony"),
+  equi = FALSE,
+  xlab = "Method Comparison",
+  ylab = "BA",
+  legend.lab = "",
+  title = "Overlap index"
+)
+
+# Equinoxes
+comparison.plot(
+  res,
+  metrics = c("BA"),
+  type = "by.method",
+  color = rlang::data_sym("colony"),
+  equi = TRUE,
+  xlab = "Method Comparison",
+  ylab = "BA",
+  legend.lab = "",
+  title = "Overlap index"
+)
+
+```
+
+### Kernel Iteration comparison
+
+```{r plot_kern_iteration}
+# No Equinoxes
+comparison.plot(
+  res,
+  metrics = c("BA"),
+  type = "by.iteration",
+  equi = FALSE,
+  xlab = "Iteration Comparison",
+  ylab = "BA",
+  legend.lab = "",
+  title = "Overlap index"
+)
+
+# Equinoxes
+comparison.plot(
+  res,
+  metrics = c("BA"),
+  type = "by.iteration",
+  equi = TRUE,
+  xlab = "Iteration Comparison",
+  ylab = "BA",
+  legend.lab = "",
+  title = "Overlap index"
+)
+
+
+#### By colony ####
+# No Equinoxes
+comparison.plot(
+  res,
+  metrics = c("BA"),
+  type = "by.iteration",
+  equi = FALSE,
+  color = rlang::data_sym("colony"),
+  xlab = "Iteration Comparison",
+  ylab = "BA",
+  legend.lab = "",
+  title = "Overlap index"
+)
+
+# Equinoxes
+comparison.plot(
+  res,
+  metrics = c("BA"),
+  type = "by.iteration",
+  equi = TRUE,
+  color = rlang::data_sym("colony"),
+  xlab = "Iteration Comparison",
+  ylab = "BA",
+  legend.lab = "",
+  title = "Overlap index"
+)
+
+```
+
+## Earth movers distance plots
+
+### EMD Method comparison
+
+```{r plot_emd_method}
+# No Equinoxes
+comparison.plot(
+  res,
+  metrics = c(
+    "EMD - no filter" = "emd",
+    "EMD - fall filter" = "emd.fall.filt"
+  ),
+  type = "by.method",
+  equi = FALSE,
+  xlab = "Method Comparison",
+  ylab = "EMD",
+  legend.lab = "Filtering?",
+  title = "Earth Movers Distance"
+)
+
+# Equinoxes
+comparison.plot(
+  res,
+  metrics = c("emd"),
+  type = "by.method",
+  equi = TRUE,
+  xlab = "Method Comparison",
+  ylab = "EMD",
+  legend.lab = "",
+  title = "Earth Movers Distance"
+)
+
+#### By colony ####
+# No Equinoxes
+comparison.plot(
+  res,
+  metrics =  "emd",
+  type = "by.method",
+  color = rlang::data_sym("colony"),
+  equi = FALSE,
+  xlab = "Method Comparison",
+  ylab = "EMD",
+  legend.lab = "Filtering?",
+  title = "Earth Movers Distance"
+)
+
+# Equinoxes
+comparison.plot(
+  res,
+  metrics = "emd",
+  type = "by.method",
+  color = rlang::data_sym("colony"),
+  equi = TRUE,
+  xlab = "Method Comparison",
+  ylab = "EMD",
+  legend.lab = "",
+  title = "Earth Movers Distance"
+)
+```
+
+### EMD Iteration comparison
+
+```{r plot_emd_iteration}
+# No Equinoxes
+
+comparison.plot(
+  res,
+  metrics = c(
+    "EMD - no filter" = "emd",
+    "EMD - fall filter" = "emd.fall.filt"
+  ),
+  type = "by.iteration",
+  equi = FALSE,
+  xlab = "Iteration Comparison",
+  ylab = "EMD",
+  legend.lab = "Filtering?",
+  title = "Earth Movers Distance"
+)
+
+# Equinoxes
+comparison.plot(
+  res,
+  metrics = c("emd"),
+  type = "by.iteration",
+  equi = TRUE,
+  xlab = "Iteration Comparison",
+  ylab = "EMD",
+  legend.lab = "",
+  title = "Earth Movers Distance"
+)
+
+#### By colony ####
+comparison.plot(
+  res,
+  metrics = "emd",
+  type = "by.iteration",
+  color = rlang::data_sym("colony"),
+  equi = FALSE,
+  xlab = "Iteration Comparison",
+  ylab = "EMD",
+  legend.lab = "",
+  title = "Earth Movers Distance"
+)
+
+# Equinoxes
+comparison.plot(
+  res,
+  metrics = c("emd"),
+  type = "by.iteration",
+  color = rlang::data_sym("colony"),
+  equi = TRUE,
+  xlab = "Iteration Comparison",
+  ylab = "EMD",
+  legend.lab = "",
+  title = "Earth Movers Distance"
+)
+
+
+
+```
+
+
+# SessionInfo
+```{r sessioninfo}
+sessioninfo::session_info()
+```
